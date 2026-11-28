@@ -177,6 +177,21 @@ async def patch_profile(request):
     return web.json_response(serialize(p))
 
 
+async def wait_ready(app, pid, timeout=90):
+    """Wait until the profile's websockify/noVNC port answers, so Open never 502s."""
+    url = f"http://bl-{pid}:6080/"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            async with app["session"].get(url, timeout=aiohttp.ClientTimeout(total=3)) as r:
+                if r.status < 500:
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(1)
+    return False
+
+
 async def open_profile(request):
     p = store.get(request.match_info["id"])
     if not p:
@@ -184,6 +199,7 @@ async def open_profile(request):
     p["last_heartbeat"] = int(time.time())
     store.save()
     await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"])
+    await wait_ready(request.app, p["id"])
     return web.json_response({"url": f"/f/{p['id']}"})
 
 
