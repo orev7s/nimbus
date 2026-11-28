@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Nimbus session</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="wrapper">
+  <div id="stage">
+    <iframe id="vnc" title="Remote browser" allowfullscreen
+            allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+  </div>
+
+  <button id="tb-handle" class="tb-handle" aria-label="Toggle controls" aria-expanded="true">&#9776;</button>
+
+  <div id="toolbar" class="toolbar" role="toolbar" aria-label="Remote browser controls">
+    <div class="tb-row">
+      <button class="tb-btn" id="k-full" title="Fullscreen">&#9974; Full</button>
+      <button class="tb-btn" id="k-kbd" title="On-screen keyboard">&#9000; Keys</button>
+      <button class="tb-btn" id="k-paste" title="Send Ctrl+V to remote">&#128203; Paste</button>
+      <button class="tb-btn" id="k-reload" title="Reload remote page">&#8635; Reload</button>
+      <button class="tb-btn" id="k-back" title="Remote back (Alt+Left)">&#8592; Back</button>
+    </div>
+
+    <div class="tb-row">
+      <button class="tb-btn" id="k-ctrl" aria-pressed="false" data-mod="Control">Ctrl</button>
+      <button class="tb-btn" id="k-alt" aria-pressed="false" data-mod="Alt">Alt</button>
+      <button class="tb-btn" id="k-shift" aria-pressed="false" data-mod="Shift">Shift</button>
+      <button class="tb-btn" id="k-esc" title="Escape">Esc</button>
+      <button class="tb-btn" id="k-tab" title="Tab">Tab</button>
+      <button class="tb-btn" id="k-up" data-key="ArrowUp">&#8593;</button>
+      <button class="tb-btn" id="k-left" data-key="ArrowLeft">&#8592;</button>
+      <button class="tb-btn" id="k-down" data-key="ArrowDown">&#8595;</button>
+      <button class="tb-btn" id="k-right" data-key="ArrowRight">&#8594;</button>
+    </div>
+
+    <form class="tb-paste" id="tb-textform" autocomplete="off">
+      <input id="tb-text" type="text" inputmode="text" autocapitalize="off"
+             autocorrect="off" spellcheck="false" placeholder="Type text to send to the remote&hellip;">
+      <button class="tb-btn" id="k-send" type="submit">Send</button>
+    </form>
+  </div>
+
+  <script>window.LAB = __LAB__;</script>
+  <script src="/mobile.js"></script>
+</body>
+</html>

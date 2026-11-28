@@ -1,0 +1,377 @@
+"""Nimbus manager: single aiohttp service that owns the HTTP surface, the
+profile store, browser-container orchestration and the noVNC reverse proxy.
+
+See ../CONTRACT.md for the full contract.
+"""
+import asyncio
+import json
+import logging
+import os
+import secrets
+import time
+from pathlib import Path
+
+import aiohttp
+from aiohttp import web
+
+from dockerops import DockerOps
+from fingerprints import new_fingerprint
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("manager")
+
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+WEB_ROOT = Path(os.environ.get("WEB_ROOT", "/app/web"))
+STATE_FILE = os.path.join(DATA_DIR, "profiles.json")
+IDLE_WIPE_SECONDS = int(os.environ.get("IDLE_WIPE_SECONDS", "60"))
+TOKEN = os.environ.get("LAB_TOKEN", "").strip() or secrets.token_urlsafe(24)
+IP_TTL = 30
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+       "te", "trailers", "transfer-encoding", "upgrade"}
+
+
+# --------------------------------------------------------------------------- store
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.profiles = []
+        self.load()
+
+    def load(self):
+        try:
+            self.profiles = json.loads(Path(self.path).read_text())["profiles"]
+        except Exception:
+            self.profiles = []
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        Path(tmp).write_text(json.dumps({"profiles": self.profiles}))
+        os.replace(tmp, self.path)
+
+    def get(self, pid):
+        return next((p for p in self.profiles if p["id"] == pid), None)
+
+    def add(self, p):
+        self.profiles.append(p)
+        self.save()
+
+    def remove(self, pid):
+        self.profiles = [p for p in self.profiles if p["id"] != pid]
+        self.save()
+
+
+# --------------------------------------------------------------------------- app
+store = Store(STATE_FILE)
+ops = DockerOps(DATA_DIR)
+ip_cache = {}          # pid -> (ip, ts)
+
+
+def serialize(p):
+    fp = p["fp"]
+    return {
+        "id": p["id"], "name": p["name"], "state": ops.state(p["id"]),
+        "ephemeral": p["ephemeral"], "proxy": p.get("proxy"),
+        "exit_ip": get_ip(p["id"]), "tz": fp["tz"], "lang": fp["lang"],
+        "screen": fp["screen"], "hwc": fp["hwc"], "ua": fp["ua"],
+        "created": p["created"],
+    }
+
+
+def get_ip(pid):
+    now = time.time()
+    cached = ip_cache.get(pid)
+    if cached and now - cached[1] < IP_TTL:
+        return cached[0]
+    ip = ops.exit_ip(pid)
+    ip_cache[pid] = (ip, now)
+    return ip
+
+
+def web_page(name, lab):
+    """Serve a page from WEB_ROOT, substituting the single __LAB__ token.
+    Falls back to a small built-in page when Agent B's web/ is absent."""
+    f = WEB_ROOT / name
+    if f.is_file():
+        html = f.read_text()
+        return html.replace("__LAB__", json.dumps(lab))
+    return (
+        "<!doctype html><meta charset=utf-8><title>Nimbus</title>"
+        "<h1>Nimbus manager</h1>"
+        "<p>web/%s is not installed yet.</p>"
+        "<script>window.LAB = %s;</script>" % (name, json.dumps(lab))
+    )
+
+
+def lab_json(pid=None, name=None):
+    return {
+        "token": TOKEN, "base": "", "id": pid, "name": name,
+        "api": "/api", "vncPath": f"/v/{pid}/" if pid else None,
+        "wsPath": f"v/{pid}/websockify" if pid else None,
+    }
+
+
+# --------------------------------------------------------------------------- auth
+@web.middleware
+async def auth_mw(request, handler):
+    tok = (request.query.get("token") or request.headers.get("X-Lab-Token")
+           or request.cookies.get("lab_token"))
+    if not TOKEN or tok == TOKEN:
+        resp = await handler(request)
+        if (TOKEN and request.query.get("token") == TOKEN
+                and not isinstance(resp, web.WebSocketResponse)):
+            resp.set_cookie("lab_token", TOKEN, httponly=True, samesite="Lax")
+        return resp
+    return web.Response(status=401, text="unauthorized")
+
+
+# --------------------------------------------------------------------------- handlers
+async def index(request):
+    return web.Response(text=web_page("index.html", lab_json()),
+                        content_type="text/html")
+
+
+async def wrapper(request):
+    pid = request.match_info["id"]
+    p = store.get(pid)
+    if not p:
+        raise web.HTTPNotFound(text="no such profile")
+    lab = lab_json(pid, p["name"])
+    return web.Response(text=web_page("wrapper.html", lab), content_type="text/html")
+
+
+async def list_profiles(request):
+    return web.json_response([serialize(p) for p in store.profiles])
+
+
+async def create_profile(request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    pid = secrets.token_hex(4)
+    p = {
+        "id": pid,
+        "name": body.get("name") or f"Profile {len(store.profiles) + 1}",
+        "ephemeral": bool(body.get("ephemeral", False)),
+        "proxy": body.get("proxy"),
+        "fp": new_fingerprint(),
+        "created": int(time.time()),
+        "last_heartbeat": int(time.time()),
+    }
+    ops.wipe_dir(pid)
+    store.add(p)
+    await asyncio.to_thread(ops.ensure_running, pid, p["fp"])
+    return web.json_response(serialize(p), status=201)
+
+
+async def patch_profile(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    body = await request.json()
+    if "name" in body and body["name"]:
+        p["name"] = body["name"]
+    if "ephemeral" in body:
+        p["ephemeral"] = bool(body["ephemeral"])
+    store.save()
+    return web.json_response(serialize(p))
+
+
+async def open_profile(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    p["last_heartbeat"] = int(time.time())
+    store.save()
+    await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"])
+    return web.json_response({"url": f"/f/{p['id']}"})
+
+
+async def regenerate(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    p["fp"] = new_fingerprint()
+    ip_cache.pop(p["id"], None)
+    store.save()
+    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], bool(body.get("wipe")))
+    return web.json_response(serialize(p))
+
+
+async def wipe(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    ip_cache.pop(p["id"], None)
+    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], True)
+    return web.json_response(serialize(p))
+
+
+async def close_profile(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    await asyncio.to_thread(ops.stop, p["id"])
+    if p["ephemeral"]:
+        ip_cache.pop(p["id"], None)
+        await asyncio.to_thread(ops.wipe_dir, p["id"])
+    return web.json_response({"ok": True})
+
+
+async def heartbeat(request):
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    p["last_heartbeat"] = int(time.time())
+    store.save()
+    return web.json_response({"ok": True})
+
+
+async def delete_profile(request):
+    pid = request.match_info["id"]
+    p = store.get(pid)
+    if not p:
+        raise web.HTTPNotFound()
+    ip_cache.pop(pid, None)
+    await asyncio.to_thread(ops.remove, pid)
+    await asyncio.to_thread(ops.remove_dir, pid)
+    store.remove(pid)
+    return web.json_response({"ok": True})
+
+
+# --------------------------------------------------------------------------- proxy
+async def proxy(request):
+    pid = request.match_info["id"]
+    rest = request.match_info.get("rest", "")
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        return await proxy_ws(request, pid, rest)
+    return await proxy_http(request, pid, rest)
+
+
+async def proxy_http(request, pid, rest):
+    url = f"http://bl-{pid}:6080/{rest}"
+    if request.query_string:
+        url += "?" + request.query_string
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
+    headers.pop("Host", None)
+    try:
+        async with request.app["session"].get(url, headers=headers) as up:
+            body = await up.read()
+            resp = web.Response(body=body, status=up.status)
+            for k, v in up.headers.items():
+                if k.lower() not in HOP and k.lower() not in ("content-length",):
+                    resp.headers[k] = v
+            return resp
+    except aiohttp.ClientError as e:
+        return web.Response(status=502, text=f"upstream unreachable: {e}")
+
+
+async def proxy_ws(request, pid, rest):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    url = f"ws://bl-{pid}:6080/{rest}"
+    if request.query_string:
+        url += "?" + request.query_string
+    proto = request.headers.get("Sec-WebSocket-Protocol")
+    protocols = [p.strip() for p in proto.split(",")] if proto else ()
+
+    async def pump(src, dst):
+        async for msg in src:
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                await dst.send_str(msg.data)
+            elif msg.type == aiohttp.WSMsgType.BINARY:
+                await dst.send_bytes(msg.data)
+            elif msg.type == aiohttp.WSMsgType.CLOSE:
+                await dst.close()
+                break
+            elif msg.type == aiohttp.WSMsgType.ERROR:
+                break
+
+    try:
+        async with request.app["session"].ws_connect(url, protocols=protocols) as up:
+            await asyncio.gather(pump(ws, up), pump(up, ws))
+    except Exception as e:
+        log.warning("websocket proxy error for %s: %s", pid, e)
+    return ws
+
+
+async def static(request):
+    rel = request.match_info.get("tail", "")
+    root = WEB_ROOT.resolve()
+    target = (root / rel).resolve()
+    if root not in target.parents and target != root:
+        raise web.HTTPForbidden()
+    if target.is_file():
+        return web.FileResponse(target)
+    if rel in ("", "index.html"):
+        return web.Response(text=web_page("index.html", lab_json()),
+                            content_type="text/html")
+    raise web.HTTPNotFound()
+
+
+# --------------------------------------------------------------------------- wiper
+async def wiper(app):
+    while True:
+        await asyncio.sleep(5)
+        now = int(time.time())
+        for p in list(store.profiles):
+            if not p["ephemeral"]:
+                continue
+            if ops.state(p["id"]) != "running":
+                continue
+            if now - p.get("last_heartbeat", 0) > IDLE_WIPE_SECONDS:
+                log.info("idle wipe of ephemeral profile %s", p["id"])
+                ip_cache.pop(p["id"], None)
+                await asyncio.to_thread(ops.stop, p["id"])
+                await asyncio.to_thread(ops.wipe_dir, p["id"])
+
+
+async def on_startup(app):
+    if not os.environ.get("LAB_TOKEN", "").strip():
+        log.info("LAB_TOKEN unset; generated token: %s", TOKEN)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    app["session"] = aiohttp.ClientSession()
+    built = await asyncio.to_thread(ops.ensure_network)
+    log.info("network %s ready", "nimbus")
+    if await asyncio.to_thread(ops.ensure_image):
+        log.info("built browser-lab:latest from %s", os.environ.get("BROWSER_SRC", "/browser"))
+    app["wiper"] = asyncio.create_task(wiper(app))
+
+
+async def on_cleanup(app):
+    app["wiper"].cancel()
+    await app["session"].close()
+
+
+def make_app():
+    app = web.Application(
+        middlewares=[
+            web.normalize_path_middleware(append_slash=False, remove_slash=False, merge_slashes=True),
+            auth_mw,
+        ],
+        client_max_size=1024 ** 3,
+    )
+    app.router.add_get("/", index)
+    app.router.add_get("/f/{id}", wrapper)
+    app.router.add_get("/api/profiles", list_profiles)
+    app.router.add_post("/api/profiles", create_profile)
+    app.router.add_patch("/api/profiles/{id}", patch_profile)
+    app.router.add_post("/api/profiles/{id}/open", open_profile)
+    app.router.add_post("/api/profiles/{id}/regenerate", regenerate)
+    app.router.add_post("/api/profiles/{id}/wipe", wipe)
+    app.router.add_post("/api/profiles/{id}/close", close_profile)
+    app.router.add_post("/api/profiles/{id}/heartbeat", heartbeat)
+    app.router.add_delete("/api/profiles/{id}", delete_profile)
+    app.router.add_route("*", "/v/{id}/{rest:.*}", proxy)
+    app.router.add_get("/{tail:.*}", static)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    return app
+
+
+if __name__ == "__main__":
+    web.run_app(make_app(), host="0.0.0.0", port=8080, print=None)

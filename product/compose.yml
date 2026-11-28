@@ -1,0 +1,24 @@
+name: nimbus
+
+services:
+  manager:
+    build: ./manager
+    image: nimbus-manager:latest
+    restart: unless-stopped
+    ports:
+      - "${LAB_PORT:-8080}:8080"
+    networks:
+      - nimbus
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data
+      - ..:/browser:ro
+      - ./web:/app/web:ro
+    environment:
+      LAB_TOKEN: ${LAB_TOKEN:-}
+      DATA_DIR: /data
+      IDLE_WIPE_SECONDS: ${IDLE_WIPE_SECONDS:-60}
+
+networks:
+  nimbus:
+    name: nimbus

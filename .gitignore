@@ -1,0 +1,8 @@
+.env
+data/
+evidence/
+*.log
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
