@@ -25,7 +25,8 @@ Cross-boundary rules:
 
 ## Runtime model (Agent A)
 
-- Single service `manager` (Python + aiohttp), published on `${LAB_PORT:-8080}:8080`.
+- Single service `manager` (Python + aiohttp), published on `${LAB_PORT:-8080}:8080`
+  (HTTP/noVNC) and `${SOCKS_PORT:-8091}:${SOCKS_PORT:-8091}` (SOCKS5).
 - Mounts `/var/run/docker.sock` to launch/stop browser containers.
 - All containers (manager + browsers) share a user-defined Docker network `nimbus`
   (manager creates it if missing). The manager reaches a browser as `http://bl-<id>:6080`.
@@ -58,6 +59,31 @@ Cross-boundary rules:
 - Auth: if env `LAB_TOKEN` is set, require `?token=` (or `X-Lab-Token` header / `lab_token` cookie).
   The landing page must accept `/?token=...` and keep it in the URL for links.
 
+### SOCKS5 — "use your own browser" (Agent A)
+
+Next to noVNC, the manager exposes one authenticated SOCKS5 listener so a user's
+own browser can traverse a profile's Tor circuit at native speed (no VNC
+encoding, no manager proxying of the payload).
+
+- **Host** — the manager's host name (the landing page uses `location.hostname`).
+- **Port** — `SOCKS_PORT` (default `8091`), injected as `LAB.socksPort`.
+- **Username** — the profile id (8-char hex, e.g. `abc12345`); selects the
+  circuit. The manager starts the container if it is stopped.
+- **Password** — the manager token (`LAB.token`).
+- **DNS** — the client must use remote DNS (NekoBox/sing-box "remote DNS",
+  browser "proxy DNS"); Tor resolves names at the exit, never the client.
+
+The manager authenticates the connection (RFC 1929), opens `bl-<id>:9050` on the
+private `nimbus` network, and pipes the client's own SOCKS5 CONNECT through it
+verbatim.
+
+Browser containers run Tor with `SocksPort 0.0.0.0:9050` so the manager can
+reach them, but **`9050` is bound only on the private `nimbus` docker network
+and is never published to the host**. Firefox inside the container still uses
+`127.0.0.1:9050`. The new bind comes from the browser image, so after an
+upgrade an existing profile needs one **Regenerate** (or a manager restart)
+before its container has it.
+
 ### Ephemeral "erase on close"
 Wrapper posts `/api/profiles/<id>/heartbeat` every 5 s. If an ephemeral profile has no
 heartbeat for `IDLE_WIPE_SECONDS` (default 60), the manager wipes it. `close` also wipes.
@@ -69,11 +95,14 @@ heartbeat for `IDLE_WIPE_SECONDS` (default 60), the manager wipes it. `close` al
 
 ```json
 { "token": "...", "base": "", "id": "abc123", "name": "Profile 1",
-  "api": "/api", "vncPath": "/v/abc123/", "wsPath": "/v/abc123/websockify" }
+  "api": "/api", "vncPath": "/v/abc123/", "wsPath": "/v/abc123/websockify",
+  "socksPort": 8091 }
 ```
 
 `index.html` gets `id:null` and uses `api` + `base` to list/create profiles.
-Agent B's `mobile.js` uses only `window.LAB`.
+Agent B's `mobile.js` uses only `window.LAB`. `socksPort` is the published
+SOCKS5 port (the `SOCKS_PORT` env), used by the landing page's "Use my browser"
+panel.
 
 ## Front-end requirements (Agent B)
 

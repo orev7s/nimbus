@@ -72,8 +72,25 @@ a { color: var(--accent); }
 .btn.danger { color: var(--err); }
 .btn.link { background: transparent; text-decoration: none; }
 
-.settings { margin-top: .7rem; padding-top: .7rem; border-top: 1px dashed var(--line); display: none; }
-.settings.open { display: block; }
+.settings, .connect { margin-top: .7rem; padding-top: .7rem; border-top: 1px dashed var(--line); display: none; }
+.settings.open, .connect.open { display: block; }
+
+.connect-head { font-weight: 600; margin-bottom: .2rem; }
+.connect-sub { color: var(--muted); font-size: .82rem; margin: 0 0 .6rem; }
+.kv { display: grid; gap: .4rem; margin-bottom: .6rem; }
+.kv-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.kv-label { color: var(--muted); font-size: .8rem; flex: 0 0 4.6rem; }
+.kv-val {
+  flex: 1 1 8rem; min-width: 0; min-height: var(--tap);
+  display: flex; align-items: center;
+  padding: .35rem .6rem; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+.steps { margin: .2rem 0 .6rem; padding-left: 1.2rem; font-size: .85rem; }
+.steps li { margin-bottom: .35rem; }
+.connect .warn { color: var(--warn); font-size: .82rem; margin: .5rem 0 0; }
 .field { display: flex; flex-direction: column; gap: .3rem; margin-bottom: .7rem; }
 .field label { font-size: .8rem; color: var(--muted); }
 .field input[type=text] {

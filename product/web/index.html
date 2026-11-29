@@ -44,6 +44,7 @@
   var emptyEl = document.getElementById("empty");
   var toastEl = document.getElementById("toast");
   var openSettings = {};   // id -> true while its settings panel is expanded
+  var openConnect = {};    // id -> true while its "use my browser" panel is expanded
   var drafts = {};         // id -> {name} in-progress rename
 
   function withTok(url) {
@@ -70,13 +71,47 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(function () { toastEl.className = "toast"; }, 3500);
   }
+  function copyText(text) {
+    if (!text) { toast("Nothing to copy", true); return; }
+    function result(ok) { toast(ok ? "Copied" : "Copy failed \u2014 select the value and copy it manually", !ok); }
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      result(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { result(true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
 
   // ------------------------------------------------------------- rendering
+  function kv(label, value) {
+    return '<div class="kv-row">' +
+      '<span class="kv-label">' + esc(label) + "</span>" +
+      '<code class="kv-val">' + esc(value) + "</code>" +
+      '<button class="btn copy" data-copy="' + esc(value) + '">Copy</button>' +
+      "</div>";
+  }
+
   function card(p) {
     var el = document.createElement("div");
     el.className = "card";
     el.dataset.id = p.id;
     var ip = p.exit_ip ? p.exit_ip : "\u2026";
+    var host = location.hostname || location.host;
+    var port = LAB.socksPort != null ? String(LAB.socksPort) : "";
+    var all = "socks5://" + p.id + ":" + (LAB.token || "") + "@" + host + ":" + port;
     el.innerHTML =
       '<div class="card-head">' +
         '<span class="card-name"></span>' +
@@ -85,9 +120,32 @@
       '<div class="meta">Exit IP <span class="ip">' + esc(ip) + "</span></div>" +
       '<div class="row">' +
         '<button class="btn primary act-open">Open</button>' +
+        '<button class="btn act-connect">Use my browser</button>' +
         '<button class="btn act-settings">Settings</button>' +
         '<button class="btn act-regen">Regenerate</button>' +
         '<button class="btn danger act-del">Delete</button>' +
+      "</div>" +
+      '<div class="connect">' +
+        '<div class="connect-head">Use your own browser &mdash; no VNC, no lag</div>' +
+        '<p class="connect-sub">Browse through this profile\u2019s Tor circuit at native speed ' +
+          'with a standard SOCKS5 proxy.</p>' +
+        '<div class="kv">' +
+          kv("Server", host) +
+          kv("Port", port) +
+          kv("Username", p.id) +
+          kv("Password", LAB.token || "") +
+        "</div>" +
+        '<div class="row"><button class="btn primary copy" data-copy="' + esc(all) + '">Copy all</button></div>' +
+        '<ol class="steps">' +
+          "<li>Install <strong>NekoBox</strong> or <strong>sing-box</strong> on your Android tablet.</li>" +
+          "<li>Add a <strong>SOCKS5</strong> outbound with these values.</li>" +
+          "<li>Turn on <strong>VPN / TUN mode</strong>.</li>" +
+          "<li>Enable <strong>remote DNS</strong> so lookups go through Tor.</li>" +
+          "<li>Browse in any browser.</li>" +
+        "</ol>" +
+        '<p class="connect-sub">Or set your browser\u2019s SOCKS5 proxy to this host/port with these ' +
+          "credentials (SOCKS v5, proxy DNS on).</p>" +
+        '<p class="warn">The password is your panel token &mdash; keep it private.</p>' +
       "</div>" +
       '<div class="settings">' +
         '<div class="field"><label>Name</label><input type="text" class="set-name" maxlength="60"></div>' +
@@ -116,6 +174,7 @@
     var ip = p.exit_ip || "\u2026";
     el.querySelector(".meta .ip").textContent = ip;
     el.querySelector(".settings").classList.toggle("open", !!openSettings[p.id]);
+    el.querySelector(".connect").classList.toggle("open", !!openConnect[p.id]);
   }
 
   var last = [];
@@ -145,6 +204,14 @@
   function wire(id, el) {
     el.querySelector(".act-open").addEventListener("click", function () {
       location.href = withTok(BASE + "/f/" + encodeURIComponent(id));
+    });
+    Array.prototype.forEach.call(el.querySelectorAll(".connect .copy"), function (btn) {
+      btn.addEventListener("click", function () { copyText(btn.getAttribute("data-copy") || ""); });
+    });
+    el.querySelector(".act-connect").addEventListener("click", function () {
+      var open = !openConnect[id];
+      openConnect[id] = open;
+      el.querySelector(".connect").classList.toggle("open", open);
     });
     el.querySelector(".act-settings").addEventListener("click", function () {
       var open = !openSettings[id];

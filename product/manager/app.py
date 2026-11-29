@@ -16,6 +16,8 @@ from aiohttp import web
 
 from dockerops import DockerOps
 from fingerprints import new_fingerprint
+from restore import restore_action
+import socks5
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("manager")
@@ -25,7 +27,10 @@ WEB_ROOT = Path(os.environ.get("WEB_ROOT", "/app/web"))
 STATE_FILE = os.path.join(DATA_DIR, "profiles.json")
 IDLE_WIPE_SECONDS = int(os.environ.get("IDLE_WIPE_SECONDS", "60"))
 TOKEN = os.environ.get("LAB_TOKEN", "").strip() or secrets.token_urlsafe(24)
+SOCKS_PORT = int(os.environ.get("SOCKS_PORT", "8091"))
+SOCKS_BIND = os.environ.get("SOCKS_BIND", "0.0.0.0")
 IP_TTL = 30
+IP_NEG_TTL = 5
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade"}
 
@@ -80,8 +85,12 @@ def serialize(p):
 def get_ip(pid):
     now = time.time()
     cached = ip_cache.get(pid)
-    if cached and now - cached[1] < IP_TTL:
-        return cached[0]
+    if cached:
+        # A missing IP means Tor is still bootstrapping; retry sooner so the
+        # card fills in instead of showing "..." for a full TTL.
+        ttl = IP_TTL if cached[0] else IP_NEG_TTL
+        if now - cached[1] < ttl:
+            return cached[0]
     ip = ops.exit_ip(pid)
     ip_cache[pid] = (ip, now)
     return ip
@@ -107,6 +116,7 @@ def lab_json(pid=None, name=None):
         "token": TOKEN, "base": "", "id": pid, "name": name,
         "api": "/api", "vncPath": f"/v/{pid}/" if pid else None,
         "wsPath": f"v/{pid}/websockify" if pid else None,
+        "socksPort": SOCKS_PORT,
     }
 
 
@@ -346,6 +356,27 @@ async def wiper(app):
                 await asyncio.to_thread(ops.wipe_dir, p["id"])
 
 
+# --------------------------------------------------------------------------- startup
+async def restore_profiles():
+    """Bring profiles back after a restart; browser containers have no restart policy."""
+    counts = {"ensure": 0, "skip": 0, "wipe": 0, "error": 0}
+    for p in list(store.profiles):
+        try:
+            state = await asyncio.to_thread(ops.state, p["id"])
+            action = restore_action(p, state)[0]
+            if action == "ensure":
+                await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"])
+            elif action == "wipe":
+                await asyncio.to_thread(ops.wipe_dir, p["id"])
+        except Exception as e:  # noqa: BLE001
+            counts["error"] += 1
+            log.warning("restore failed for %s: %s", p["id"], e)
+            continue
+        counts[action] += 1
+    log.info("restore: %d started, %d left running, %d wiped, %d failed",
+             counts["ensure"], counts["skip"], counts["wipe"], counts["error"])
+
+
 async def on_startup(app):
     if not os.environ.get("LAB_TOKEN", "").strip():
         log.info("LAB_TOKEN unset; generated token: %s", TOKEN)
@@ -355,11 +386,15 @@ async def on_startup(app):
     log.info("network %s ready", "nimbus")
     if await asyncio.to_thread(ops.ensure_image):
         log.info("built browser-lab:latest from %s", os.environ.get("BROWSER_SRC", "/browser"))
+    await restore_profiles()
+    app["socks"] = await socks5.start(store, ops, TOKEN, SOCKS_BIND, SOCKS_PORT)
     app["wiper"] = asyncio.create_task(wiper(app))
 
 
 async def on_cleanup(app):
     app["wiper"].cancel()
+    app["socks"].close()
+    await app["socks"].wait_closed()
     await app["session"].close()
 
 

@@ -10,6 +10,7 @@ set -euo pipefail
 REPO="${NIMBUS_REPO:-orev7s/nimbus}"
 BRANCH="${NIMBUS_BRANCH:-main}"
 PORT="${LAB_PORT:-8080}"
+SPORT="${SOCKS_PORT:-8091}"
 DIR="${NIMBUS_DIR:-$HOME/nimbus}"
 
 log() { printf '\033[1m>>\033[0m %s\n' "$*"; }
@@ -49,7 +50,7 @@ cd "$DIR/product"
 
 if [ ! -f .env ]; then
     TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-    printf 'LAB_PORT=%s\nLAB_TOKEN=%s\n' "$PORT" "$TOKEN" > .env
+    printf 'LAB_PORT=%s\nSOCKS_PORT=%s\nLAB_TOKEN=%s\n' "$PORT" "$SPORT" "$TOKEN" > .env
     chmod 600 .env
     log "Wrote product/.env with a fresh token"
 else
@@ -66,6 +67,7 @@ docker_ compose up -d --build
 IP="$(curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)"
 [ -n "${IP:-}" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 PORT="$(grep '^LAB_PORT=' .env | cut -d= -f2)"
+SPORT="$(grep '^SOCKS_PORT=' .env | cut -d= -f2)"
 
 cat <<EOF
 
@@ -73,8 +75,12 @@ cat <<EOF
 
     Open   http://${IP:-<your-server-ip>}:${PORT}/?token=${TOKEN}
 
+  "Use my browser" SOCKS5 endpoint: ${IP:-<your-server-ip>}:${SPORT}
+  (username = profile id, password = the same token).
+
   Keep that token private — it is the only thing protecting the control panel.
-  If the page does not load, open TCP ${PORT} in your firewall / cloud security group.
+  If the page does not load, open TCP ${PORT} and ${SPORT} in your firewall /
+  cloud security group.
 
   Update later:
     cd $DIR && curl -fsSL https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz | tar xz --strip-components=1 && (cd product && docker compose up -d --build)

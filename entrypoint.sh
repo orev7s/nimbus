@@ -19,8 +19,10 @@ echo "${TZ}" > /etc/timezone
 # --- tor: own data dir, own circuit ----------------------------------------
 mkdir -p "${TORDIR}" && chmod 700 "${TORDIR}"
 : > /var/log/tor.log
+# SocksPort is reachable only on the private `nimbus` docker network and is
+# never published; Firefox in this container still uses 127.0.0.1:9050.
 tor --DataDirectory "${TORDIR}" \
-    --SocksPort 127.0.0.1:9050 \
+    --SocksPort 0.0.0.0:9050 \
     --ControlPort 127.0.0.1:9051 \
     --CookieAuthentication 1 \
     --Log "notice file /var/log/tor.log" &
