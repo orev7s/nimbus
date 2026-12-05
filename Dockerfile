@@ -31,16 +31,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/start-firefox.sh \
 
 # Openbox: maximize every window so the VNC desktop is not a small window on a
 # big black screen. Only Firefox runs on this display.
-RUN cat > /usr/local/etc/openbox-rc.xml <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<openbox_config xmlns="http://openbox.org/3.4/rc">
-  <applications>
-    <application class="*">
-      <maximized>yes</maximized>
-    </application>
-  </applications>
-</openbox_config>
-EOF
+COPY openbox-rc.xml /usr/local/etc/openbox-rc.xml
 
 # Firefox runs as an unprivileged user; X apps run as root.
 RUN useradd -m -u 1000 ff
