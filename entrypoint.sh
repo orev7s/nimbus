@@ -132,6 +132,17 @@ user_pref("browser.safebrowsing.downloads.enabled", false);
 user_pref("app.normandy.enabled", false);
 user_pref("messaging-system.rsexperimentloader.enabled", false);
 user_pref("extensions.pocket.enabled", false);
+// --- memory: heavy sites must not get the tab OOM-killed in a 1 GB container
+// one shared web content process instead of one per site
+user_pref("fission.webContentIsolationStrategy", 0);
+user_pref("media.autoplay.default", 5);
+user_pref("media.autoplay.blocking_policy", 2);
+user_pref("media.memory_cache_max_size", 16384);
+user_pref("image.mem.max_decoded_image_kb", 51200);
+user_pref("image.mem.surfacecache.max_size_kb", 65536);
+user_pref("browser.sessionhistory.max_total_viewers", 0);
+user_pref("gfx.canvas.accelerated", false);
+user_pref("memory.free_dirty_pages", true);
 EOF
 
 cp /opt/canvasblocker.xpi "${PROFILE}/extensions/CanvasBlocker@kkapsner.de.xpi"

@@ -1,6 +1,6 @@
 html,body{overflow:hidden;overscroll-behavior:none;background:#000}
 body.session{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#stage{position:fixed;left:0;top:0;width:100%;height:var(--vh,100dvh);background:#000;touch-action:none}
+#stage{position:fixed;left:0;top:0;width:100%;height:var(--vh,100dvh);background:#000;touch-action:none;transition:transform .18s var(--ease);will-change:transform}
 #screen{position:absolute;inset:0}
 #screen>div{background:#000!important}
 #screen canvas{touch-action:none}
@@ -8,18 +8,23 @@ body.session{touch-action:none;user-select:none;-webkit-user-select:none;-webkit
 #veil{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(10,12,15,.82);transition:opacity .25s;z-index:5}
 #veil.off{opacity:0;pointer-events:none}
 
-#pad-cursor{position:absolute;left:0;top:0;width:18px;height:26px;pointer-events:none;z-index:4;background:#fff;clip-path:polygon(0 0,0 100%,28% 78%,52% 100%,66% 92%,44% 70%,86% 70%);filter:drop-shadow(0 1px 2px rgba(0,0,0,.7))}
+#pad-cursor{--cc:#6ee7b7;--cs:1.2;position:absolute;left:0;top:0;pointer-events:none;z-index:4;transform:translate(-100px,-100px);width:calc(18px*var(--cs));height:calc(26px*var(--cs));background:var(--cc);clip-path:polygon(0 0,0 100%,28% 78%,52% 100%,66% 92%,44% 70%,86% 70%);filter:drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000) drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+#pad-cursor[data-style=dot]{clip-path:none;border-radius:50%;width:calc(16px*var(--cs));height:calc(16px*var(--cs));translate:-50% -50%}
+#pad-cursor[data-style=ring]{clip-path:none;border-radius:50%;background:transparent;border:calc(3px*var(--cs)) solid var(--cc);width:calc(26px*var(--cs));height:calc(26px*var(--cs));translate:-50% -50%}
+#pad-cursor[data-style=cross]{clip-path:none;background:linear-gradient(var(--cc),var(--cc)) center/100% 2px no-repeat,linear-gradient(var(--cc),var(--cc)) center/2px 100% no-repeat;width:calc(28px*var(--cs));height:calc(28px*var(--cs));translate:-50% -50%}
+.swatch{width:36px;height:36px;border-radius:50%;border:2px solid var(--line);padding:0}
+.swatch.on{border-color:var(--fg);box-shadow:inset 0 0 0 2px var(--bg)}
 
 #kb{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;border:0;padding:0;font-size:16px;resize:none;z-index:1}
 
-#dock{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:4px;padding:6px;background:var(--s1);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:20;transition:transform .25s var(--ease),opacity .2s}
+#dock{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom) + var(--kb,0px));transform:translateX(-50%);display:flex;gap:4px;padding:6px;background:var(--s1);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:20;transition:transform .25s var(--ease),opacity .2s}
 #dock button{width:48px;height:48px;border:0;border-radius:16px;background:transparent;color:var(--fg);display:flex;align-items:center;justify-content:center;transition:background .15s,transform .1s}
 #dock button:active{transform:scale(.92)}
 #dock button.on{background:var(--acc);color:var(--acc-ink)}
 #dock button:hover{background:var(--s3)}
 #dock button.on:hover{background:var(--acc)}
 body.dock-hidden #dock{transform:translate(-50%,160%);opacity:0;pointer-events:none}
-#dock-toggle{position:fixed;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--s1);color:var(--mut);display:none;align-items:center;justify-content:center;z-index:19}
+#dock-toggle{position:fixed;right:12px;bottom:calc(14px + env(safe-area-inset-bottom) + var(--kb,0px));width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--s1);color:var(--mut);display:none;align-items:center;justify-content:center;z-index:19}
 body.dock-hidden #dock-toggle{display:flex}
 #dock-toggle:active{transform:scale(.92)}
 
@@ -44,3 +49,4 @@ body.dock-hidden #dock-toggle{display:flex}
 .sheet h3{margin:14px 0 2px;font-size:.78rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
 .sheet textarea.field{min-height:84px;resize:none}
 .sheet .row.end{justify-content:flex-end}
+.toast{bottom:calc(88px + env(safe-area-inset-bottom) + var(--kb,0px))}

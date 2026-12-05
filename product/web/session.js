@@ -28,7 +28,8 @@ function toast(msg, bad) {
 
 // ------------------------------------------------------------------ settings
 const PRESETS = { smooth: [3, 1], balanced: [5, 2], sharp: [8, 3] };
-const cfg = { mode: load('mode', 'direct'), quality: load('quality', 'balanced'), speed: load('speed', 1) };
+const cfg = { mode: load('mode', 'direct'), quality: load('quality', 'balanced'), speed: load('speed', 1),
+  cursor: Object.assign({ style: 'arrow', color: '#6ee7b7', size: 1.2, always: false }, load('cursor', {})) };
 
 // ------------------------------------------------------------------ connection
 let rfb = null;
@@ -92,15 +93,26 @@ function toRemote(cx, cy) {
 function sendPtr(x, y, m) {
   if (!rfb || rfb._rfbConnectionState !== 'connected') { return; }
   RFB.messages.pointerEvent(rfb._sock, x, y, m);
-  if (m & 1) { clickSeen = true; } else if (m === 0 && clickSeen) { clickSeen = false; releaseMods(); }
+  if (m & 1) { clickSeen = true; focusY = y; } else if (m === 0 && clickSeen) { clickSeen = false; releaseMods(); layoutKb(); }
+  if (cfg.cursor.always && cfg.mode !== 'trackpad') { showCursor(x, y); }
 }
 let clickSeen = false;
+let focusY = 0;   // remote y of the last press: where typing most likely happens
 
 // ------------------------------------------------------------------ touch
 const padEl = $('pad-cursor');
 function showCursor(x, y) {
   const r = canvasRect(); const s = fb();
   padEl.style.transform = 'translate(' + (r.left + x * r.width / s.w) + 'px,' + (r.top + y * r.height / s.h) + 'px)';
+}
+function applyCursor() {
+  const c = cfg.cursor;
+  padEl.dataset.style = c.style;
+  padEl.style.setProperty('--cc', c.color);
+  padEl.style.setProperty('--cs', c.size);
+  padEl.hidden = !(cfg.mode === 'trackpad' || c.always);
+  document.querySelectorAll('#seg-cur button').forEach((b) => b.classList.toggle('on', b.dataset.v === c.style));
+  document.querySelectorAll('#cur-colors .swatch').forEach((b) => b.classList.toggle('on', b.dataset.c === c.color));
 }
 const touch = NT.create({
   mode: () => cfg.mode,
@@ -240,7 +252,7 @@ function syncMode() {
   $('d-mode').classList.toggle('on', cfg.mode === 'trackpad');
   document.querySelectorAll('#seg-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === cfg.mode));
   $('row-speed').hidden = cfg.mode !== 'trackpad';
-  padEl.hidden = cfg.mode !== 'trackpad';
+  applyCursor();
   if (cfg.mode === 'trackpad') { const c = touch.cursor(); showCursor(c.x, c.y); }
 }
 function setMode(m) { cfg.mode = m; save('mode', m); syncMode(); toast(m === 'trackpad' ? 'Trackpad mode' : 'Touch mode'); }
@@ -294,13 +306,51 @@ $('b-exit').addEventListener('click', async () => {
   try { await api('/profiles/' + encodeURIComponent(LAB.id) + '/close', { method: 'POST' }); } catch (e) { /* leaving anyway */ }
   location.href = '/' + tok;
 });
-function fit() { const vv = window.visualViewport; document.documentElement.style.setProperty('--vh', (vv ? vv.height : window.innerHeight) + 'px'); }
-if (window.visualViewport) { window.visualViewport.addEventListener('resize', fit); }
-window.addEventListener('resize', fit); fit();
+// Soft keyboard: never resize or rescale the remote screen. It keeps its full size and
+// slides up just enough to keep the last tap visible; the dock rides above the keyboard.
+let baseH = window.innerHeight;
+let curShift = 0;
+function layoutKb() {
+  const vv = window.visualViewport; const root = document.documentElement;
+  const top = vv ? vv.offsetTop : 0;
+  const kbH = vv ? Math.max(0, Math.round(baseH - vv.height - top)) : 0;
+  const open = kbH > 100;
+  root.style.setProperty('--vh', baseH + 'px');
+  root.style.setProperty('--kb', (open ? kbH : 0) + 'px');
+  let shift = 0;
+  if (open) {
+    const r = canvasRect(); const s = fb();
+    const unshiftedTop = r.top - (top - curShift);
+    const fy = focusY ? unshiftedTop + focusY * r.height / s.h : baseH * 0.3;
+    shift = Math.max(0, Math.min(kbH, fy - vv.height * 0.4));
+  }
+  curShift = shift;
+  stage.style.transform = 'translateY(' + (top - shift) + 'px)';
+}
+if (window.visualViewport) { window.visualViewport.addEventListener('resize', layoutKb); window.visualViewport.addEventListener('scroll', layoutKb); }
+window.addEventListener('resize', () => { if (document.activeElement !== kb) { baseH = window.innerHeight; } layoutKb(); });
+window.addEventListener('orientationchange', () => setTimeout(() => { baseH = window.innerHeight; layoutKb(); }, 350));
+kb.addEventListener('focus', () => setTimeout(layoutKb, 320));
+kb.addEventListener('blur', () => setTimeout(() => { baseH = window.innerHeight; layoutKb(); }, 350));
+layoutKb();
 
 function beat() { if (LAB.id) { api('/profiles/' + encodeURIComponent(LAB.id) + '/heartbeat', { method: 'POST', keepalive: true }).catch(() => {}); } }
 beat(); setInterval(beat, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { beat(); } });
 
+// cursor customisation
+const CCOLORS = ['#ffffff', '#6ee7b7', '#fbbf24', '#f87171', '#60a5fa', '#c084fc', '#111111'];
+function saveCursor() { save('cursor', cfg.cursor); applyCursor(); }
+CCOLORS.forEach((c) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'swatch'; b.style.background = c; b.dataset.c = c; b.setAttribute('aria-label', 'Cursor colour ' + c);
+  b.addEventListener('click', () => { cfg.cursor.color = c; saveCursor(); });
+  $('cur-colors').appendChild(b);
+});
+document.querySelectorAll('#seg-cur button').forEach((b) => b.addEventListener('click', () => { cfg.cursor.style = b.dataset.v; saveCursor(); }));
+$('cur-size').value = cfg.cursor.size;
+$('cur-size').addEventListener('input', (e) => { cfg.cursor.size = parseFloat(e.target.value) || 1; saveCursor(); });
+$('cur-always').checked = !!cfg.cursor.always;
+$('cur-always').addEventListener('change', (e) => { cfg.cursor.always = e.target.checked; saveCursor(); });
 syncMode(); syncQuality(); syncMods();
 connect();

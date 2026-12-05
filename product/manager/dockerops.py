@@ -18,6 +18,9 @@ BUILD_CONTEXT = os.environ.get("BROWSER_SRC", "/browser")
 MOUNT = "/home/ff/.mozilla"
 FPS = os.environ.get("VNC_FPS", "30")
 MEM_LIMIT = os.environ.get("BROWSER_MEM", "1g")
+# RAM + swap. The kernel OOM-kills Firefox tab processes at the RAM limit, so
+# allow some swap instead of letting heavy sites crash the tab.
+MEMSWAP_LIMIT = os.environ.get("BROWSER_SWAP", "2g")
 
 
 class DockerOps:
@@ -95,7 +98,7 @@ class DockerOps:
             pass
         self.client.containers.run(
             IMAGE, name=name, detach=True, network=NETWORK, init=True,
-            mem_limit=MEM_LIMIT, memswap_limit=MEM_LIMIT, shm_size="256m",
+            mem_limit=MEM_LIMIT, memswap_limit=MEMSWAP_LIMIT, shm_size="256m",
             pids_limit=512,
             volumes={self.host_dir(pid): {"bind": MOUNT, "mode": "rw"}},
             environment={

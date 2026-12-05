@@ -15,7 +15,7 @@ RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
         install -y --no-install-recommends \
         firefox-esr tor tigervnc-standalone-server x11-xkb-utils xkb-data xfonts-base \
-        openbox novnc websockify \
+        openbox novnc websockify libavcodec59 \
         fonts-dejavu fonts-liberation imagemagick xdotool wmctrl curl \
         ca-certificates dbus-x11 procps python3 \
     && rm -rf /var/lib/apt/lists/*
