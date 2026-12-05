@@ -71,29 +71,48 @@ ops = DockerOps(DATA_DIR)
 ip_cache = {}          # pid -> (ip, ts)
 
 
-def serialize(p):
+def serialize(p, states=None):
     fp = p["fp"]
+    state = states.get(p["id"], "off") if states is not None else ops.state(p["id"])
     return {
-        "id": p["id"], "name": p["name"], "state": ops.state(p["id"]),
+        "id": p["id"], "name": p["name"], "state": state,
+        "iplock": p.get("iplock", True), "pinned": ops.pinned(p["id"]),
         "ephemeral": p["ephemeral"], "proxy": p.get("proxy"),
-        "exit_ip": get_ip(p["id"]), "tz": fp["tz"], "lang": fp["lang"],
+        "exit_ip": get_ip(p["id"]) if state == "running" else "", "tz": fp["tz"], "lang": fp["lang"],
         "screen": fp["screen"], "hwc": fp["hwc"], "ua": fp["ua"],
         "created": p["created"],
     }
 
 
+ip_pending = set()
+
+
+def schedule_ip(pid):
+    """Refresh a profile's exit IP in the background; never block a request."""
+    if pid in ip_pending:
+        return
+    ip_pending.add(pid)
+
+    async def job():
+        try:
+            ip = await asyncio.to_thread(ops.exit_ip, pid)
+            ip_cache[pid] = (ip, time.time())
+        finally:
+            ip_pending.discard(pid)
+
+    asyncio.get_running_loop().create_task(job())
+
+
 def get_ip(pid):
+    """Cached exit IP, instantly. A stale/missing value triggers a background refresh."""
     now = time.time()
     cached = ip_cache.get(pid)
     if cached:
-        # A missing IP means Tor is still bootstrapping; retry sooner so the
-        # card fills in instead of showing "..." for a full TTL.
         ttl = IP_TTL if cached[0] else IP_NEG_TTL
         if now - cached[1] < ttl:
             return cached[0]
-    ip = ops.exit_ip(pid)
-    ip_cache[pid] = (ip, now)
-    return ip
+    schedule_ip(pid)
+    return cached[0] if cached else ""
 
 
 def web_page(name, lab):
@@ -150,7 +169,8 @@ async def wrapper(request):
 
 
 async def list_profiles(request):
-    return web.json_response([serialize(p) for p in store.profiles])
+    states = await asyncio.to_thread(ops.states)
+    return web.json_response([serialize(p, states) for p in store.profiles])
 
 
 async def create_profile(request):
@@ -170,7 +190,7 @@ async def create_profile(request):
     }
     ops.wipe_dir(pid)
     store.add(p)
-    await asyncio.to_thread(ops.ensure_running, pid, p["fp"])
+    await asyncio.to_thread(ops.ensure_running, pid, p["fp"], p.get("iplock", True))
     return web.json_response(serialize(p), status=201)
 
 
@@ -183,6 +203,10 @@ async def patch_profile(request):
         p["name"] = body["name"]
     if "ephemeral" in body:
         p["ephemeral"] = bool(body["ephemeral"])
+    if "iplock" in body and bool(body["iplock"]) != p.get("iplock", True):
+        p["iplock"] = bool(body["iplock"])
+        if await asyncio.to_thread(ops.state, p["id"]) == "running":
+            await asyncio.to_thread(ops.iplock, p["id"], "pin" if p["iplock"] else "unpin")
     store.save()
     return web.json_response(serialize(p))
 
@@ -208,7 +232,7 @@ async def open_profile(request):
         raise web.HTTPNotFound()
     p["last_heartbeat"] = int(time.time())
     store.save()
-    await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"])
+    await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"], p.get("iplock", True))
     await wait_ready(request.app, p["id"])
     return web.json_response({"url": f"/f/{p['id']}"})
 
@@ -224,7 +248,7 @@ async def regenerate(request):
     p["fp"] = new_fingerprint()
     ip_cache.pop(p["id"], None)
     store.save()
-    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], bool(body.get("wipe")))
+    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], bool(body.get("wipe")), p.get("iplock", True))
     return web.json_response(serialize(p))
 
 
@@ -233,7 +257,7 @@ async def wipe(request):
     if not p:
         raise web.HTTPNotFound()
     ip_cache.pop(p["id"], None)
-    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], True)
+    await asyncio.to_thread(ops.recreate, p["id"], p["fp"], True, p.get("iplock", True))
     return web.json_response(serialize(p))
 
 
@@ -270,6 +294,21 @@ async def delete_profile(request):
 
 
 # --------------------------------------------------------------------------- proxy
+async def newip(request):
+    """Pick a fresh exit relay on purpose (re-pinned when the IP lock is on)."""
+    p = store.get(request.match_info["id"])
+    if not p:
+        raise web.HTTPNotFound()
+    if await asyncio.to_thread(ops.state, p["id"]) != "running":
+        raise web.HTTPConflict(text="profile is not running")
+    args = ["newip"] + (["lock"] if p.get("iplock", True) else [])
+    code, out = await asyncio.to_thread(ops.iplock, p["id"], *args)
+    ip_cache.pop(p["id"], None)
+    if code not in (0, 2):
+        return web.json_response({"ok": False, "error": out}, status=502)
+    return web.json_response({"ok": True})
+
+
 async def proxy(request):
     pid = request.match_info["id"]
     rest = request.match_info.get("rest", "")
@@ -288,6 +327,8 @@ async def proxy_http(request, pid, rest):
         async with request.app["session"].get(url, headers=headers) as up:
             body = await up.read()
             resp = web.Response(body=body, status=up.status)
+            if up.status == 200:
+                resp.headers["Cache-Control"] = "public, max-age=3600"
             for k, v in up.headers.items():
                 if k.lower() not in HOP and k.lower() not in ("content-length",):
                     resp.headers[k] = v
@@ -297,7 +338,7 @@ async def proxy_http(request, pid, rest):
 
 
 async def proxy_ws(request, pid, rest):
-    ws = web.WebSocketResponse()
+    ws = web.WebSocketResponse(compress=False, heartbeat=30)
     await ws.prepare(request)
     url = f"ws://bl-{pid}:6080/{rest}"
     if request.query_string:
@@ -318,8 +359,12 @@ async def proxy_ws(request, pid, rest):
                 break
 
     try:
-        async with request.app["session"].ws_connect(url, protocols=protocols) as up:
-            await asyncio.gather(pump(ws, up), pump(up, ws))
+        async with request.app["session"].ws_connect(url, protocols=protocols, compress=0, max_msg_size=0) as up:
+            t1 = asyncio.ensure_future(pump(ws, up))
+            t2 = asyncio.ensure_future(pump(up, ws))
+            _, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
     except Exception as e:
         log.warning("websocket proxy error for %s: %s", pid, e)
     return ws
@@ -332,7 +377,10 @@ async def static(request):
     if root not in target.parents and target != root:
         raise web.HTTPForbidden()
     if target.is_file():
-        return web.FileResponse(target)
+        resp = web.FileResponse(target)
+        if rel.startswith("novnc/"):
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
     if rel in ("", "index.html"):
         return web.Response(text=web_page("index.html", lab_json()),
                             content_type="text/html")
@@ -347,7 +395,7 @@ async def wiper(app):
         for p in list(store.profiles):
             if not p["ephemeral"]:
                 continue
-            if ops.state(p["id"]) != "running":
+            if await asyncio.to_thread(ops.state, p["id"]) != "running":
                 continue
             if now - p.get("last_heartbeat", 0) > IDLE_WIPE_SECONDS:
                 log.info("idle wipe of ephemeral profile %s", p["id"])
@@ -365,7 +413,7 @@ async def restore_profiles():
             state = await asyncio.to_thread(ops.state, p["id"])
             action = restore_action(p, state)[0]
             if action == "ensure":
-                await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"])
+                await asyncio.to_thread(ops.ensure_running, p["id"], p["fp"], p.get("iplock", True))
             elif action == "wipe":
                 await asyncio.to_thread(ops.wipe_dir, p["id"])
         except Exception as e:  # noqa: BLE001
@@ -416,6 +464,7 @@ def make_app():
     app.router.add_post("/api/profiles/{id}/wipe", wipe)
     app.router.add_post("/api/profiles/{id}/close", close_profile)
     app.router.add_post("/api/profiles/{id}/heartbeat", heartbeat)
+    app.router.add_post("/api/profiles/{id}/newip", newip)
     app.router.add_delete("/api/profiles/{id}", delete_profile)
     app.router.add_route("*", "/v/{id}/{rest:.*}", proxy)
     app.router.add_get("/{tail:.*}", static)

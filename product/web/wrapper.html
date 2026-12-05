@@ -1,50 +1,75 @@
 <!doctype html>
-<html lang="en">
+<html lang='en'>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<title>Nimbus session</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/styles.css">
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content'>
+<meta name='color-scheme' content='dark'>
+<meta name='theme-color' content='#0a0c0f'>
+<title>Nimbus</title>
+<link rel='icon' href='data:,'>
+<link rel='stylesheet' href='/base.css'>
+<link rel='stylesheet' href='/session.css'>
 </head>
-<body class="wrapper">
-  <div id="stage">
-    <iframe id="vnc" title="Remote browser" allowfullscreen
-            allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+<body class='session'>
+<svg width='0' height='0' style='position:absolute' aria-hidden='true'>
+  <symbol id='i-touch' viewBox='0 0 24 24'><path d='M5 3l14 7-6 2-2 6z'/></symbol>
+  <symbol id='i-pad' viewBox='0 0 24 24'><rect x='3' y='5' width='18' height='14' rx='3'/><path d='M3 15h18M12 15v4'/></symbol>
+  <symbol id='i-kbd' viewBox='0 0 24 24'><rect x='2' y='6' width='20' height='12' rx='2'/><path d='M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10'/></symbol>
+  <symbol id='i-keys' viewBox='0 0 24 24'><path d='M9 6a3 3 0 10-3 3h12a3 3 0 10-3-3v12a3 3 0 103-3H6a3 3 0 103 3z'/></symbol>
+  <symbol id='i-paste' viewBox='0 0 24 24'><rect x='6' y='4' width='12' height='17' rx='2'/><path d='M9 4h6v3H9z'/></symbol>
+  <symbol id='i-menu' viewBox='0 0 24 24'><path d='M4 7h16M4 12h16M4 17h16'/></symbol>
+  <symbol id='i-chev' viewBox='0 0 24 24'><path d='M6 15l6-6 6 6'/></symbol>
+</svg>
+
+<main id='stage'>
+  <div id='screen'></div>
+  <div id='pad-cursor' hidden></div>
+  <div id='veil'><div class='spinner'></div><div id='veil-text' class='mut'>Connecting…</div></div>
+</main>
+
+<textarea id='kb' autocapitalize='off' autocomplete='off' autocorrect='off' spellcheck='false' aria-label='Remote keyboard input'></textarea>
+
+<nav id='dock' aria-label='Session controls'>
+  <button id='d-mode' title='Input mode'><svg class='ico'><use href='#i-touch'/></svg></button>
+  <button id='d-kbd' title='Keyboard'><svg class='ico'><use href='#i-kbd'/></svg></button>
+  <button id='d-keys' title='Keys and text'><svg class='ico'><use href='#i-keys'/></svg></button>
+  <button id='d-paste' title='Paste'><svg class='ico'><use href='#i-paste'/></svg></button>
+  <button id='d-menu' title='Settings'><svg class='ico'><use href='#i-menu'/></svg></button>
+  <button id='d-hide' title='Hide controls'><svg class='ico' style='transform:rotate(180deg)'><use href='#i-chev'/></svg></button>
+</nav>
+<button id='dock-toggle' title='Show controls'><svg class='ico'><use href='#i-chev'/></svg></button>
+
+<div id='scrim'></div>
+
+<section class='sheet' id='sheet-keys' aria-label='Keys and text'>
+  <div class='grip'></div>
+  <h3>Modifiers</h3>
+  <div class='chips' id='c-mods'></div>
+  <h3>Keys</h3>
+  <div class='chips' id='c-keys'></div>
+  <h3>Shortcuts</h3>
+  <div class='chips' id='c-short'></div>
+  <h3>Text</h3>
+  <textarea class='field' id='t-text' placeholder='Type or paste text to send to the remote browser'></textarea>
+  <div class='row end'><button class='btn' id='t-type'>Type it</button><button class='btn pri' id='t-paste'>Paste it</button></div>
+</section>
+
+<section class='sheet' id='sheet-menu' aria-label='Session settings'>
+  <div class='grip'></div>
+  <div class='row'><span class='lbl'>Input</span><div class='seg' id='seg-mode'><button data-v='direct'>Touch</button><button data-v='trackpad'>Trackpad</button></div></div>
+  <div class='row' id='row-speed'><span class='lbl'>Pointer speed</span><input type='range' id='speed' min='0.5' max='2.5' step='0.1' value='1' style='max-width:55%'></div>
+  <div class='row'><span class='lbl'>Quality</span><div class='seg' id='seg-q'><button data-v='smooth'>Smooth</button><button data-v='balanced'>Balanced</button><button data-v='sharp'>Sharp</button></div></div>
+  <div class='card'>
+    <div class='ipline'><span class='dot' id='ip-dot'></span><div><div class='mut'>Exit IP</div><div class='mono' id='ip'>…</div></div><button class='btn sm' id='b-newip'>New IP</button></div>
+    <label class='sw'><input type='checkbox' id='iplock'><span class='track'></span><span>Keep this IP for the whole session</span></label>
   </div>
+  <div class='row'><button class='btn' id='b-full'>Fullscreen</button><button class='btn dng' id='b-exit'>Leave session</button></div>
+</section>
 
-  <button id="tb-handle" class="tb-handle" aria-label="Toggle controls" aria-expanded="true">&#9776;</button>
+<div class='toast' id='toast' role='status' aria-live='polite'></div>
 
-  <div id="toolbar" class="toolbar" role="toolbar" aria-label="Remote browser controls">
-    <div class="tb-row">
-      <button class="tb-btn" id="k-full" title="Fullscreen">&#9974; Full</button>
-      <button class="tb-btn" id="k-kbd" title="On-screen keyboard">&#9000; Keys</button>
-      <button class="tb-btn" id="k-paste" title="Send Ctrl+V to remote">&#128203; Paste</button>
-      <button class="tb-btn" id="k-reload" title="Reload remote page">&#8635; Reload</button>
-      <button class="tb-btn" id="k-back" title="Remote back (Alt+Left)">&#8592; Back</button>
-    </div>
-
-    <div class="tb-row">
-      <button class="tb-btn" id="k-ctrl" aria-pressed="false" data-mod="Control">Ctrl</button>
-      <button class="tb-btn" id="k-alt" aria-pressed="false" data-mod="Alt">Alt</button>
-      <button class="tb-btn" id="k-shift" aria-pressed="false" data-mod="Shift">Shift</button>
-      <button class="tb-btn" id="k-esc" title="Escape">Esc</button>
-      <button class="tb-btn" id="k-tab" title="Tab">Tab</button>
-      <button class="tb-btn" id="k-up" data-key="ArrowUp">&#8593;</button>
-      <button class="tb-btn" id="k-left" data-key="ArrowLeft">&#8592;</button>
-      <button class="tb-btn" id="k-down" data-key="ArrowDown">&#8595;</button>
-      <button class="tb-btn" id="k-right" data-key="ArrowRight">&#8594;</button>
-    </div>
-
-    <form class="tb-paste" id="tb-textform" autocomplete="off">
-      <input id="tb-text" type="text" inputmode="text" autocapitalize="off"
-             autocorrect="off" spellcheck="false" placeholder="Type text to send to the remote&hellip;">
-      <button class="tb-btn" id="k-send" type="submit">Send</button>
-    </form>
-  </div>
-
-  <script>window.LAB = __LAB__;</script>
-  <script src="/mobile.js"></script>
+<script>window.LAB = __LAB__;</script>
+<script src='/touch.js'></script>
+<script type='module' src='/session.js'></script>
 </body>
 </html>

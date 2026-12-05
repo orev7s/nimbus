@@ -31,10 +31,11 @@ LOCALES = [
     ("America/Toronto", "en-CA,en;q=0.9"),
 ]
 
+# Capped at 1600x900: every pixel is encoded and shipped over VNC, and a
+# 2560x1440 remote screen costs ~4x the CPU of 1280x720 on a 1-vCPU host.
 SCREENS = [
-    "1920x1080x24", "1600x900x24", "1366x768x24", "1536x864x24",
-    "1280x720x24", "1440x900x24", "1680x1050x24", "2560x1440x24",
-    "1920x1200x24", "1360x768x24",
+    "1600x900x24", "1366x768x24", "1536x864x24", "1280x720x24",
+    "1440x900x24", "1360x768x24",
 ]
 
 HWC = ["2", "4", "8", "12", "16", "6", "10"]

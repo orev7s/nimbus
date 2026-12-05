@@ -1,16 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-# Per-container identity. All env provided by docker-compose.
+# Per-container identity. All env is provided by the manager.
 SESSION="${SESSION:-s1}"
 : "${TZ:=UTC}"
 : "${ACCEPT_LANG:=en-US,en;q=0.9}"
 : "${SCREEN:=1280x720x24}"
 : "${HWC:=4}"
 : "${UA:=Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0}"
+: "${IPLOCK:=1}"     # 1 = keep the same Tor exit relay for the whole session
+: "${FPS:=30}"        # max frames/s the VNC server will send
 
-PROFILE=/home/ff/.mozilla/firefox/profile
+MOZ=/home/ff/.mozilla
+PROFILE=${MOZ}/firefox/profile
 TORDIR=/var/lib/tor-${SESSION}
+GEOM="${SCREEN%x*}"   # 1440x900x24 -> 1440x900
 
 # --- timezone ---------------------------------------------------------------
 ln -sf "/usr/share/zoneinfo/${TZ}" /etc/localtime
@@ -19,21 +23,41 @@ echo "${TZ}" > /etc/timezone
 # --- tor: own data dir, own circuit ----------------------------------------
 mkdir -p "${TORDIR}" && chmod 700 "${TORDIR}"
 : > /var/log/tor.log
+TOR_EXTRA=()
+if [ "${IPLOCK}" = "1" ]; then
+    TOR_EXTRA+=(--MaxCircuitDirtiness 2592000)
+    if [ -s "${MOZ}/exit_fp" ]; then
+        TOR_EXTRA+=(--ExitNodes "\$$(cat "${MOZ}/exit_fp")" --StrictNodes 1)
+    fi
+fi
 # SocksPort is reachable only on the private `nimbus` docker network and is
-# never published; Firefox in this container still uses 127.0.0.1:9050.
+# never published; Firefox in this container uses 127.0.0.1:9050.
 tor --DataDirectory "${TORDIR}" \
     --SocksPort 0.0.0.0:9050 \
     --ControlPort 127.0.0.1:9051 \
     --CookieAuthentication 1 \
-    --Log "notice file /var/log/tor.log" &
-echo "[entrypoint] waiting for tor bootstrap..."
-for _ in $(seq 1 180); do
-    grep -q "Bootstrapped 100%" /var/log/tor.log && break
-    sleep 1
-done
-grep -q "Bootstrapped 100%" /var/log/tor.log \
-    || { echo "[entrypoint] tor failed to bootstrap"; tail -n 20 /var/log/tor.log; exit 1; }
-echo "[entrypoint] tor ready"
+    --ClientOnly 1 --AvoidDiskWrites 1 \
+    --CircuitPadding 0 --ReducedConnectionPadding 1 \
+    --Log "notice file /var/log/tor.log" \
+    "${TOR_EXTRA[@]}" &
+TOR_PID=$!
+
+# Tor bootstraps in the background; the display and browser come up in parallel
+# instead of waiting for it. Once tor is ready, pin the exit relay (IP lock).
+(
+    for _ in $(seq 1 360); do
+        grep -q "Bootstrapped 100%" /var/log/tor.log && break
+        sleep 0.5
+    done
+    if grep -q "Bootstrapped 100%" /var/log/tor.log; then
+        echo "[entrypoint] tor ready"
+        if [ "${IPLOCK}" = "1" ]; then
+            /usr/local/bin/iplock.py ensure || true
+        fi
+    else
+        echo "[entrypoint] tor failed to bootstrap"; tail -n 20 /var/log/tor.log
+    fi
+) &
 
 # --- firefox profile --------------------------------------------------------
 su ff -s /bin/bash -c \
@@ -41,7 +65,7 @@ su ff -s /bin/bash -c \
 mkdir -p "${PROFILE}/extensions"
 
 cat > "${PROFILE}/user.js" <<EOF
-// managed by browser-lab entrypoint
+// managed by nimbus entrypoint
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.socks", "127.0.0.1");
 user_pref("network.proxy.socks_port", 9050);
@@ -57,7 +81,6 @@ user_pref("intl.accept_languages", "${ACCEPT_LANG}");
 user_pref("intl.locale.requested", "${ACCEPT_LANG%%,*}");
 user_pref("privacy.resistFingerprinting", false);
 user_pref("privacy.trackingprotection.enabled", true);
-// keep the five sessions from collapsing to one identical fingerprint
 user_pref("extensions.autoDisableScopes", 0);
 user_pref("extensions.enabledScopes", 15);
 // first-run / telemetry / update noise off
@@ -78,26 +101,68 @@ user_pref("extensions.update.enabled", false);
 user_pref("browser.search.update", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("signon.rememberSignons", false);
+// --- performance: this browser is viewed over VNC on small hardware ------
+// no animations: every animated frame is a frame that has to be encoded
+user_pref("general.smoothScroll", false);
+user_pref("toolkit.cosmeticAnimations.enabled", false);
+user_pref("browser.tabs.animate", false);
+user_pref("browser.fullscreen.animate", false);
+// VNC delivers at most ${FPS} fps; do not paint more than that
+user_pref("layout.frame_rate", ${FPS});
+// no GPU here: software compositing, fewer content processes, small caches
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.disabled", true);
+user_pref("media.hardware-video-decoding.enabled", false);
+user_pref("dom.ipc.processCount", 2);
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+user_pref("browser.cache.memory.capacity", 65536);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.sessionstore.interval", 60000);
+user_pref("browser.tabs.unloadOnLowMemory", true);
+// background traffic that only wastes Tor bandwidth / circuits
+user_pref("network.dns.disablePrefetch", true);
+user_pref("network.prefetch-next", false);
+user_pref("network.predictor.enabled", false);
+user_pref("network.http.speculative-parallel-limit", 0);
+user_pref("network.captive-portal-service.enabled", false);
+user_pref("network.connectivity-service.enabled", false);
+user_pref("browser.safebrowsing.malware.enabled", false);
+user_pref("browser.safebrowsing.phishing.enabled", false);
+user_pref("browser.safebrowsing.downloads.enabled", false);
+user_pref("app.normandy.enabled", false);
+user_pref("messaging-system.rsexperimentloader.enabled", false);
+user_pref("extensions.pocket.enabled", false);
 EOF
 
 cp /opt/canvasblocker.xpi "${PROFILE}/extensions/CanvasBlocker@kkapsner.de.xpi"
 chown -R ff:ff /home/ff/.mozilla
 
-# --- X stack ----------------------------------------------------------------
-# -ac: no X access control so root-run helpers and the ff user share the display
-Xvfb :1 -screen 0 "${SCREEN}" -ac -nolisten tcp &
-sleep 1
+# --- display: TigerVNC's native X server (no screen scraping) ---------------
+# Xvnc is the X server AND the VNC server: it tracks damage itself instead of
+# x11vnc polling an Xvfb framebuffer, and sends the cursor as a separate shape.
+XVNC=$(command -v Xtigervnc || command -v Xvnc)
+"${XVNC}" :1 -geometry "${GEOM}" -depth 24 -rfbport 5900 -localhost \
+    -SecurityTypes None -AlwaysShared -FrameRate "${FPS}" \
+    -nolisten tcp -ac >/var/log/xvnc.log 2>&1 &
+XVNC_PID=$!
+for _ in $(seq 1 100); do
+    [ -S /tmp/.X11-unix/X1 ] && break
+    sleep 0.1
+done
 export DISPLAY=:1
+# vncconfig keeps the VNC clipboard and the X selections in sync (paste button)
+vncconfig -nowin >/var/log/vncconfig.log 2>&1 &
 openbox --config-file /usr/local/etc/openbox-rc.xml >/var/log/openbox.log 2>&1 &
-sleep 1
-
-/usr/local/bin/start-firefox.sh
-
-x11vnc -display :1 -forever -shared -nopw -localhost -rfbport 5900 \
-    >/var/log/x11vnc.log 2>&1 &
-sleep 1
 websockify --web /usr/share/novnc 6080 127.0.0.1:5900 \
     >/var/log/websockify.log 2>&1 &
 
-echo "[entrypoint] ${SESSION} ready: ${SCREEN} TZ=${TZ} lang=${ACCEPT_LANG}"
-wait
+/usr/local/bin/start-firefox.sh
+
+echo "[entrypoint] ${SESSION} ready: ${GEOM} TZ=${TZ} lang=${ACCEPT_LANG} iplock=${IPLOCK}"
+
+# Exit (so the manager can restart us) when the display or tor dies.
+while kill -0 "${XVNC_PID}" 2>/dev/null && kill -0 "${TOR_PID}" 2>/dev/null; do
+    sleep 2
+done
+echo "[entrypoint] a core process died; exiting"
+exit 1

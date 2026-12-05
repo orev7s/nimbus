@@ -1,8 +1,9 @@
 """Docker orchestration for the manager.
 
 Wraps the `docker` SDK: ensure the shared network and browser image exist,
-start/stop/remove one browser container per profile, and read the profile's
-Tor exit IP. All calls are blocking, so callers run them via asyncio.to_thread.
+start/stop/remove one browser container per profile, read the profile's Tor
+exit IP and drive its exit-IP lock. All calls are blocking, so callers run them
+via asyncio.to_thread.
 """
 import os
 import shutil
@@ -15,6 +16,8 @@ IMAGE = "browser-lab:latest"
 NETWORK = "nimbus"
 BUILD_CONTEXT = os.environ.get("BROWSER_SRC", "/browser")
 MOUNT = "/home/ff/.mozilla"
+FPS = os.environ.get("VNC_FPS", "30")
+MEM_LIMIT = os.environ.get("BROWSER_MEM", "1g")
 
 
 class DockerOps:
@@ -66,6 +69,17 @@ class DockerOps:
             return True
 
     # -- containers -----------------------------------------------------------
+    def states(self):
+        """One docker call for every browser container: {pid: 'running'|'stopped'}."""
+        out = {}
+        try:
+            for c in self.client.containers.list(all=True, filters={"name": "bl-"}):
+                if c.name.startswith("bl-"):
+                    out[c.name[3:]] = "running" if c.status == "running" else "stopped"
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
     def state(self, pid):
         try:
             c = self.client.containers.get(f"bl-{pid}")
@@ -73,23 +87,25 @@ class DockerOps:
         except NotFound:
             return "off"
 
-    def _run(self, pid, fp):
+    def _run(self, pid, fp, iplock=True):
         name = f"bl-{pid}"
         try:
             self.client.containers.get(name).remove(force=True)
         except NotFound:
             pass
         self.client.containers.run(
-            IMAGE, name=name, detach=True, network=NETWORK,
-            mem_limit="1g", shm_size="256m",
+            IMAGE, name=name, detach=True, network=NETWORK, init=True,
+            mem_limit=MEM_LIMIT, memswap_limit=MEM_LIMIT, shm_size="256m",
+            pids_limit=512,
             volumes={self.host_dir(pid): {"bind": MOUNT, "mode": "rw"}},
             environment={
                 "SESSION": pid, "TZ": fp["tz"], "ACCEPT_LANG": fp["lang"],
                 "SCREEN": fp["screen"], "HWC": str(fp["hwc"]), "UA": fp["ua"],
+                "IPLOCK": "1" if iplock else "0", "FPS": FPS,
             },
         )
 
-    def ensure_running(self, pid, fp):
+    def ensure_running(self, pid, fp, iplock=True):
         name = f"bl-{pid}"
         try:
             c = self.client.containers.get(name)
@@ -98,12 +114,18 @@ class DockerOps:
             return
         except NotFound:
             pass
-        self._run(pid, fp)
+        self._run(pid, fp, iplock)
 
-    def recreate(self, pid, fp, wipe=False):
+    def recreate(self, pid, fp, wipe=False, iplock=True):
         if wipe:
             self.wipe_dir(pid)
-        self._run(pid, fp)
+        else:
+            # a regenerated profile must get a NEW exit, not its old pinned relay
+            try:
+                os.remove(os.path.join(self.local_dir(pid), "exit_fp"))
+            except OSError:
+                pass
+        self._run(pid, fp, iplock)
 
     def stop(self, pid):
         try:
@@ -133,9 +155,20 @@ class DockerOps:
             if c.status != "running":
                 return ""
             r = c.exec_run(
-                "curl -s --max-time 15 --socks5-hostname 127.0.0.1:9050 "
+                "curl -s --max-time 12 --socks5-hostname 127.0.0.1:9050 "
                 "https://icanhazip.com"
             )
             return r.output.decode(errors="replace").strip()
         except Exception:
             return ""
+
+    # -- exit-IP lock ---------------------------------------------------------
+    def iplock(self, pid, *args):
+        """Run iplock.py inside the container; returns (exit_code, output)."""
+        c = self.client.containers.get(f"bl-{pid}")
+        r = c.exec_run(["/usr/local/bin/iplock.py", *args])
+        return r.exit_code, r.output.decode(errors="replace").strip()
+
+    def pinned(self, pid):
+        """True when the profile currently holds a pinned exit relay."""
+        return os.path.isfile(os.path.join(self.local_dir(pid), "exit_fp"))

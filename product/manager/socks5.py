@@ -99,7 +99,7 @@ async def _handle(reader, writer, store, ops, token):
                 await _fail(writer, 0x07)
                 return
             if await asyncio.to_thread(ops.state, pid) != "running":
-                await asyncio.to_thread(ops.ensure_running, pid, p["fp"])
+                await asyncio.to_thread(ops.ensure_running, pid, p["fp"], p.get("iplock", True))
             p["last_heartbeat"] = int(time.time())
             store.save()
         beat = asyncio.create_task(_touch(store, pid))
