@@ -195,9 +195,17 @@ kb.addEventListener('keydown', (e) => {
 });
 kb.addEventListener('focus', () => $('d-kbd').classList.add('on'));
 kb.addEventListener('blur', () => $('d-kbd').classList.remove('on'));
+// Tapping a button moves focus off the hidden input (closing the keyboard) BEFORE the click
+// fires, so by click time it always looked closed and the keyboard re-opened. Sample the
+// state on pointerdown, which fires first, and keep focus on the input for the other dock buttons.
+let kbWasOpen = false;
+$('d-kbd').addEventListener('pointerdown', () => { kbWasOpen = document.activeElement === kb; }, true);
+document.querySelectorAll('#dock button').forEach((b) => b.addEventListener('mousedown', (e) => { if (document.activeElement === kb) { e.preventDefault(); } }));
 $('d-kbd').addEventListener('click', () => {
   closeSheets();
-  if (document.activeElement === kb) { kb.blur(); } else { kbReset(); kb.focus(); }
+  const open = kbWasOpen || document.activeElement === kb;
+  kbWasOpen = false;
+  if (open) { kb.blur(); } else { kbReset(); kb.focus(); }
 });
 
 // ------------------------------------------------------------------ sheets
