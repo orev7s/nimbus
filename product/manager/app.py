@@ -40,17 +40,21 @@ class Store:
     def __init__(self, path):
         self.path = path
         self.profiles = []
+        self.job = None            # saved startup job: {"url", "steps"} or None
         self.load()
 
     def load(self):
         try:
-            self.profiles = json.loads(Path(self.path).read_text())["profiles"]
+            data = json.loads(Path(self.path).read_text())
+            self.profiles = data["profiles"]
+            self.job = data.get("job")
         except Exception:
             self.profiles = []
+            self.job = None
 
     def save(self):
         tmp = self.path + ".tmp"
-        Path(tmp).write_text(json.dumps({"profiles": self.profiles}))
+        Path(tmp).write_text(json.dumps({"profiles": self.profiles, "job": self.job}))
         os.replace(tmp, self.path)
 
     def get(self, pid):
@@ -71,12 +75,28 @@ ops = DockerOps(DATA_DIR)
 ip_cache = {}          # pid -> (ip, ts)
 
 
+def job_for(pid):
+    """What the browser container for this profile should do at start."""
+    p = store.get(pid)
+    if not p:
+        return None
+    if p.get("recording"):
+        return {"mode": "record"}
+    j = store.job
+    if j and j.get("steps") and p.get("job_on", False):
+        return {"mode": "run", "url": j["url"], "steps": j["steps"]}
+    return None
+
+
+ops.job_provider = job_for
+
+
 def serialize(p, states=None):
     fp = p["fp"]
     state = states.get(p["id"], "off") if states is not None else ops.state(p["id"])
     return {
         "id": p["id"], "name": p["name"], "state": state,
-        "iplock": p.get("iplock", True), "pinned": ops.pinned(p["id"]),
+        "iplock": p.get("iplock", True), "pinned": ops.pinned(p["id"]), "job_on": bool(p.get("job_on", False)),
         "ephemeral": p["ephemeral"], "proxy": p.get("proxy"),
         "exit_ip": get_ip(p["id"]) if state == "running" else "", "tz": fp["tz"], "lang": fp["lang"],
         "screen": fp["screen"], "hwc": fp["hwc"], "ua": fp["ua"],
@@ -130,12 +150,12 @@ def web_page(name, lab):
     )
 
 
-def lab_json(pid=None, name=None):
+def lab_json(pid=None, name=None, rec=False):
     return {
         "token": TOKEN, "base": "", "id": pid, "name": name,
         "api": "/api", "vncPath": f"/v/{pid}/" if pid else None,
         "wsPath": f"v/{pid}/websockify" if pid else None,
-        "socksPort": SOCKS_PORT,
+        "socksPort": SOCKS_PORT, "recording": bool(rec),
     }
 
 
@@ -164,13 +184,13 @@ async def wrapper(request):
     p = store.get(pid)
     if not p:
         raise web.HTTPNotFound(text="no such profile")
-    lab = lab_json(pid, p["name"])
+    lab = lab_json(pid, p["name"], p.get("recording"))
     return web.Response(text=web_page("wrapper.html", lab), content_type="text/html")
 
 
 async def list_profiles(request):
     states = await asyncio.to_thread(ops.states)
-    return web.json_response([serialize(p, states) for p in store.profiles])
+    return web.json_response([serialize(p, states) for p in store.profiles if not p.get("recording")])
 
 
 async def create_profile(request):
@@ -184,6 +204,7 @@ async def create_profile(request):
         "name": body.get("name") or f"Profile {len(store.profiles) + 1}",
         "ephemeral": bool(body.get("ephemeral", False)),
         "proxy": body.get("proxy"),
+        "job_on": bool(body.get("job_on", bool(store.job))),
         "fp": new_fingerprint(),
         "created": int(time.time()),
         "last_heartbeat": int(time.time()),
@@ -207,6 +228,8 @@ async def patch_profile(request):
         p["iplock"] = bool(body["iplock"])
         if await asyncio.to_thread(ops.state, p["id"]) == "running":
             await asyncio.to_thread(ops.iplock, p["id"], "pin" if p["iplock"] else "unpin")
+    if "job_on" in body:
+        p["job_on"] = bool(body["job_on"])      # takes effect the next time the browser starts
     store.save()
     return web.json_response(serialize(p))
 
@@ -309,6 +332,86 @@ async def newip(request):
     return web.json_response({"ok": True})
 
 
+JOB_MAX_STEPS = 10
+
+
+def job_summary():
+    j = store.job
+    if not j:
+        return {"job": None}
+    return {"job": {"url": j["url"], "steps": [
+        {"text": s.get("text") or s.get("aria") or s.get("tag") or "", "url": s.get("url")}
+        for s in j["steps"]]}}
+
+
+async def drop_profile(pid):
+    ip_cache.pop(pid, None)
+    await asyncio.to_thread(ops.remove, pid)
+    await asyncio.to_thread(ops.remove_dir, pid)
+    store.remove(pid)
+
+
+async def get_job(request):
+    return web.json_response(job_summary())
+
+
+async def delete_job(request):
+    store.job = None
+    store.save()
+    return web.json_response({"ok": True})
+
+
+async def record_job(request):
+    """Start a throwaway browser; the extension records what the user clicks in it."""
+    for old in [q for q in store.profiles if q.get("recording")]:
+        await drop_profile(old["id"])
+    pid = secrets.token_hex(4)
+    p = {
+        "id": pid, "name": "Record startup job", "ephemeral": True, "recording": True,
+        "job_on": False, "proxy": None, "fp": new_fingerprint(),
+        "created": int(time.time()), "last_heartbeat": int(time.time()),
+    }
+    ops.wipe_dir(pid)
+    store.add(p)
+    await asyncio.to_thread(ops.ensure_running, pid, p["fp"], True)
+    await wait_ready(request.app, pid)
+    return web.json_response({"id": pid, "url": "/f/" + pid})
+
+
+async def finish_job(request):
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    pid = body.get("id")
+    p = store.get(pid) if pid else None
+    if not p or not p.get("recording"):
+        raise web.HTTPNotFound()
+    steps = []
+    try:
+        steps = json.loads(Path(DATA_DIR, pid, "nimbus-out", "recorded.json").read_text()).get("steps", [])
+    except Exception:  # noqa: BLE001
+        steps = []
+    steps = [s for s in steps if isinstance(s, dict) and s.get("url")][:JOB_MAX_STEPS]
+    if not steps:
+        return web.json_response({"ok": False, "error": "No click recorded yet. Open your site, tap the button you always press, then tap Done."}, status=409)
+    store.job = {"url": steps[0]["url"], "steps": steps}
+    store.save()
+    await drop_profile(pid)
+    return web.json_response({"ok": True, **job_summary()})
+
+
+async def cancel_job(request):
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    p = store.get(body.get("id") or "")
+    if p and p.get("recording"):
+        await drop_profile(p["id"])
+    return web.json_response({"ok": True})
+
+
 async def proxy(request):
     pid = request.match_info["id"]
     rest = request.match_info.get("rest", "")
@@ -393,6 +496,10 @@ async def wiper(app):
         await asyncio.sleep(5)
         now = int(time.time())
         for p in list(store.profiles):
+            if p.get("recording") and now - p.get("last_heartbeat", 0) > 600:
+                log.info("dropping stale recording profile %s", p["id"])
+                await drop_profile(p["id"])
+                continue
             if not p["ephemeral"]:
                 continue
             if await asyncio.to_thread(ops.state, p["id"]) != "running":
@@ -465,6 +572,11 @@ def make_app():
     app.router.add_post("/api/profiles/{id}/close", close_profile)
     app.router.add_post("/api/profiles/{id}/heartbeat", heartbeat)
     app.router.add_post("/api/profiles/{id}/newip", newip)
+    app.router.add_get("/api/job", get_job)
+    app.router.add_delete("/api/job", delete_job)
+    app.router.add_post("/api/job/record", record_job)
+    app.router.add_post("/api/job/finish", finish_job)
+    app.router.add_post("/api/job/cancel", cancel_job)
     app.router.add_delete("/api/profiles/{id}", delete_profile)
     app.router.add_route("*", "/v/{id}/{rest:.*}", proxy)
     app.router.add_get("/{tail:.*}", static)

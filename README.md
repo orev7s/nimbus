@@ -100,3 +100,12 @@ browser → manager (:8080) ── HTTP + WS ── bl-<id>:6080 (noVNC)
 
 MIT licensed. See `product/README.md` for manager details and `product/CONTRACT.md`
 for the API.
+
+## Startup job
+
+On the landing page, **Startup job > Set up** opens a throwaway browser. Go to your site, press the
+button you always press (for example *Sign in*), then tap **Done**. Nimbus remembers the site and the
+button (by its text and selector, not screen position). New profiles have **Run the startup job when
+this browser starts** switched on; each time such a browser starts it waits for Tor, opens the site and
+presses the button. Touching the screen or keyboard cancels it. Text typed into fields is never
+recorded, and query strings are not saved.

@@ -5,6 +5,7 @@ start/stop/remove one browser container per profile, read the profile's Tor
 exit IP and drive its exit-IP lock. All calls are blocking, so callers run them
 via asyncio.to_thread.
 """
+import json
 import os
 import shutil
 import socket
@@ -26,6 +27,7 @@ MEMSWAP_LIMIT = os.environ.get("BROWSER_SWAP", "2g")
 class DockerOps:
     def __init__(self, data_dir):
         self.client = docker.from_env()
+        self.job_provider = lambda pid: None   # set by app.py: pid -> job dict or None
         self.data_dir = data_dir                 # path inside the manager container
         self.host_data_dir = self._host_data_dir()
 
@@ -96,6 +98,7 @@ class DockerOps:
             self.client.containers.get(name).remove(force=True)
         except NotFound:
             pass
+        self._write_job(pid)
         self.client.containers.run(
             IMAGE, name=name, detach=True, network=NETWORK, init=True,
             mem_limit=MEM_LIMIT, memswap_limit=MEMSWAP_LIMIT, shm_size="256m",
@@ -107,6 +110,23 @@ class DockerOps:
                 "IPLOCK": "1" if iplock else "0", "FPS": FPS,
             },
         )
+
+    def _write_job(self, pid):
+        """Put this profile's startup job (or nothing) where the entrypoint reads it."""
+        path = os.path.join(self.local_dir(pid), "nimbus-job.json")
+        try:
+            job = self.job_provider(pid)
+        except Exception:  # noqa: BLE001
+            job = None
+        try:
+            os.makedirs(self.local_dir(pid), exist_ok=True)
+            if job:
+                with open(path, "w") as fh:
+                    json.dump(job, fh)
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
 
     def ensure_running(self, pid, fp, iplock=True):
         name = f"bl-{pid}"

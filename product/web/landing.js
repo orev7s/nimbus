@@ -53,6 +53,7 @@
         '<div class="field"><label class="t">Name</label><input type="text" class="s-name" maxlength="60"></div>' +
         '<label class="sw"><input type="checkbox" class="s-lock"><span class="track"></span><span>Keep one exit IP for the whole session</span></label>' +
         '<label class="sw"><input type="checkbox" class="s-eph"><span class="track"></span><span>Erase everything when closed</span></label>' +
+        '<label class="sw"><input type="checkbox" class="s-job"><span class="track"></span><span>Run the startup job when this browser starts</span></label>' +
         '<div class="p-act" style="margin-top:12px"><button class="btn pri a-save">Save</button><button class="btn a-newip">New IP</button><button class="btn a-regen">Regenerate</button><button class="btn dng a-del">Delete</button></div>' +
       '</div>';
     wire(p.id, el);
@@ -97,6 +98,7 @@
         el.querySelector('.s-name').value = drafts[id] != null ? drafts[id] : (p.name || '');
         el.querySelector('.s-lock').checked = p.iplock !== false;
         el.querySelector('.s-eph').checked = !!p.ephemeral;
+        el.querySelector('.s-job').checked = !!p.job_on;
       }
       el.querySelector('.d-conn').classList.toggle('open', open[id] === 'connect');
       el.querySelector('.d-set').classList.toggle('open', open[id] === 'settings');
@@ -106,7 +108,7 @@
     el.querySelector('.s-name').addEventListener('input', function (e) { drafts[id] = e.target.value; });
     el.querySelector('.a-save').addEventListener('click', function (e) {
       var done = busy(e.currentTarget);
-      api('/profiles/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: el.querySelector('.s-name').value.trim(), iplock: el.querySelector('.s-lock').checked, ephemeral: el.querySelector('.s-eph').checked }) })
+      api('/profiles/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: el.querySelector('.s-name').value.trim(), iplock: el.querySelector('.s-lock').checked, ephemeral: el.querySelector('.s-eph').checked, job_on: el.querySelector('.s-job').checked }) })
         .then(function () { open[id] = null; delete drafts[id]; toast('Saved'); return load(); })
         .catch(function (err) { toast('Save failed: ' + err.message, true); }).then(done);
     });

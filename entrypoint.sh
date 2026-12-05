@@ -16,6 +16,14 @@ PROFILE=${MOZ}/firefox/profile
 TORDIR=/var/lib/tor-${SESSION}
 GEOM="${SCREEN%x*}"   # 1440x900x24 -> 1440x900
 
+# --- startup job (written by the manager): replay a saved click, or record one
+JOBFILE="${MOZ}/nimbus-job.json"
+JOBMODE=""; JOBURL=""
+if [ -s "${JOBFILE}" ]; then
+    JOBMODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode",""))' "${JOBFILE}" 2>/dev/null || true)
+    JOBURL=$(python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); print(j.get("url","") if j.get("mode")=="run" else "")' "${JOBFILE}" 2>/dev/null || true)
+fi
+
 # --- timezone ---------------------------------------------------------------
 ln -sf "/usr/share/zoneinfo/${TZ}" /etc/localtime
 echo "${TZ}" > /etc/timezone
@@ -53,6 +61,10 @@ TOR_PID=$!
         echo "[entrypoint] tor ready"
         if [ "${IPLOCK}" = "1" ]; then
             /usr/local/bin/iplock.py ensure || true
+        fi
+        # open the job's site only now: Tor is up and the exit IP is pinned
+        if [ -n "${JOBURL}" ]; then
+            /usr/local/bin/openurl.sh "${JOBURL}" || true
         fi
     else
         echo "[entrypoint] tor failed to bootstrap"; tail -n 20 /var/log/tor.log
@@ -146,6 +158,27 @@ user_pref("memory.free_dirty_pages", true);
 EOF
 
 cp /opt/canvasblocker.xpi "${PROFILE}/extensions/CanvasBlocker@kkapsner.de.xpi"
+
+# --- startup job extension: records or replays clicks (unpacked, loaded from the profile)
+EXTDIR="${PROFILE}/extensions/nimbus-job@nimbus.local"
+rm -rf "${EXTDIR}" "${MOZ}/nimbus-out"
+if [ -n "${JOBMODE}" ]; then
+    mkdir -p "${EXTDIR}"
+    cp /opt/nimbus-job-ext/* "${EXTDIR}/"
+    cp "${JOBFILE}" "${EXTDIR}/job.json"
+    echo 'user_pref("xpinstall.signatures.required", false);' >> "${PROFILE}/user.js"
+    if [ "${JOBMODE}" = "record" ]; then
+        # the extension saves what it records as a download into this folder
+        mkdir -p "${MOZ}/nimbus-out"
+        cat >> "${PROFILE}/user.js" <<EOT
+user_pref("browser.download.folderList", 2);
+user_pref("browser.download.dir", "${MOZ}/nimbus-out");
+user_pref("browser.download.useDownloadDir", true);
+user_pref("browser.download.alwaysOpenPanel", false);
+user_pref("browser.download.always_ask_before_handling_new_types", false);
+EOT
+    fi
+fi
 chown -R ff:ff /home/ff/.mozilla
 
 # --- display: TigerVNC's native X server (no screen scraping) ---------------

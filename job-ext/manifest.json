@@ -1,0 +1,17 @@
+{
+  "manifest_version": 2,
+  "name": "Nimbus startup job",
+  "version": "1.0",
+  "description": "Records and replays a Nimbus startup job.",
+  "browser_specific_settings": { "gecko": { "id": "nimbus-job@nimbus.local" } },
+  "permissions": ["downloads", "<all_urls>"],
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["lib.js", "content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

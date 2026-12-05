@@ -71,10 +71,16 @@
   <div class='row'><button class='btn' id='b-full'>Fullscreen</button><button class='btn dng' id='b-exit'>Leave session</button></div>
 </section>
 
+<div class='rec' id='rec' hidden>
+  <div class='rec-t'><b>Recording your startup job</b><span class='mut'>Open your site and press the button you always press. Then tap Done.</span></div>
+  <div class='rec-b'><button class='btn sm' id='rec-cancel'>Cancel</button><button class='btn pri sm' id='rec-done'>Done</button></div>
+</div>
+
 <div class='toast' id='toast' role='status' aria-live='polite'></div>
 
 <script>window.LAB = __LAB__;</script>
 <script src='/touch.js'></script>
+<script src='/rec.js'></script>
 <script type='module' src='/session.js'></script>
 </body>
 </html>

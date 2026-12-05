@@ -25,3 +25,5 @@
 .warn{color:var(--warn)}
 .field{margin:10px 0}
 .field label.t{display:block;color:var(--mut);font-size:.82rem;margin-bottom:6px}
+.job{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--s1);border:1px dashed var(--line);border-radius:18px;padding:14px 16px;margin-bottom:12px}
+.job p{margin:4px 0 0}

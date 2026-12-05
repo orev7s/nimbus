@@ -25,9 +25,10 @@ RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources \
 RUN curl -fsSL -o /opt/canvasblocker.xpi \
         https://addons.mozilla.org/firefox/downloads/latest/canvasblocker/latest.xpi
 
-COPY entrypoint.sh start-firefox.sh newnym.py iplock.py /usr/local/bin/
+COPY entrypoint.sh start-firefox.sh newnym.py iplock.py openurl.sh /usr/local/bin/
+COPY job-ext/ /opt/nimbus-job-ext/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/start-firefox.sh \
-        /usr/local/bin/newnym.py /usr/local/bin/iplock.py
+        /usr/local/bin/newnym.py /usr/local/bin/iplock.py /usr/local/bin/openurl.sh
 
 # Openbox: maximize every window so the VNC desktop is not a small window on a
 # big black screen. Only Firefox runs on this display.
